@@ -232,18 +232,14 @@ func (c *Cache) startInformers(ctx context.Context) {
 
 	// Step 1: Fetch namespaces (needed for RBAC fallback and namespace list)
 	c.setProgress(0, 4, "namespaces")
-	nsList, err := clientset.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	names, err := c.listAccessibleNamespaces(ctx)
 	if err != nil {
-		log.Printf("cache: failed to list namespaces: %v", err)
+		log.Printf("cache: %v", err)
 		c.setError(fmt.Sprintf("Cannot list namespaces: %v", err))
 		c.mu.Lock()
 		c.ready = true
 		c.mu.Unlock()
 		return
-	}
-	names := make([]string, 0, len(nsList.Items))
-	for _, ns := range nsList.Items {
-		names = append(names, ns.Name)
 	}
 	c.mu.Lock()
 	c.namespaces = names
@@ -578,16 +574,45 @@ func (c *Cache) refreshMetrics(ctx context.Context) {
 	c.mu.Unlock()
 }
 
+// listAccessibleNamespaces returns the namespaces visible to this user.
+// If listing namespaces cluster-scoped is forbidden (common with Rancher
+// project-scoped users), falls back to listing pods cluster-wide and
+// deriving namespaces from the pod metadata — under restricted RBAC the
+// API server returns only pods in namespaces the user can access.
+func (c *Cache) listAccessibleNamespaces(ctx context.Context) ([]string, error) {
+	cs := c.client.Clientset
+	nsList, err := cs.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	if err == nil {
+		names := make([]string, 0, len(nsList.Items))
+		for _, ns := range nsList.Items {
+			names = append(names, ns.Name)
+		}
+		return names, nil
+	}
+	log.Printf("cache: namespaces list forbidden, falling back to pod list: %v", err)
+	pods, podsErr := cs.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+	if podsErr != nil {
+		return nil, fmt.Errorf("namespaces list forbidden (%v) and pod fallback failed (%v)", err, podsErr)
+	}
+	seen := make(map[string]bool)
+	var names []string
+	for _, p := range pods.Items {
+		if !seen[p.Namespace] {
+			seen[p.Namespace] = true
+			names = append(names, p.Namespace)
+		}
+	}
+	sort.Strings(names)
+	log.Printf("cache: derived %d namespaces from pod list", len(names))
+	return names, nil
+}
+
 func (c *Cache) refreshNamespaces(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	nsList, err := c.client.Clientset.CoreV1().Namespaces().List(ctx, metav1.ListOptions{})
+	names, err := c.listAccessibleNamespaces(ctx)
 	if err != nil {
 		return
-	}
-	names := make([]string, 0, len(nsList.Items))
-	for _, ns := range nsList.Items {
-		names = append(names, ns.Name)
 	}
 	c.mu.Lock()
 	c.namespaces = names
