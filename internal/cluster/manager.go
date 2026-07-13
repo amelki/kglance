@@ -3,10 +3,16 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 
 	"vuek8/internal/config"
 	"vuek8/internal/kube"
+
+	"k8s.io/client-go/util/homedir"
 )
 
 type ClusterInfo struct {
@@ -20,25 +26,39 @@ type ClusterInfo struct {
 	IsDefault   bool   `json:"isDefault"`
 	Error       string `json:"error,omitempty"`
 	Icon        string `json:"icon,omitempty"`
+	Origin      string `json:"origin,omitempty"` // kube | managed | imported | env
+}
+
+// SourceInfo describes one scanned kubeconfig location, for the sources UI.
+type SourceInfo struct {
+	Path      string `json:"path"`
+	Label     string `json:"label"`
+	Kind      string `json:"kind"`     // file | dir
+	Category  string `json:"category"` // builtin | managed | imported | env
+	Removable bool   `json:"removable"`
+	Exists    bool   `json:"exists"`
+	Count     int    `json:"count"` // clusters discovered in this source
 }
 
 type Manager struct {
-	mu          sync.RWMutex
-	discovered  []DiscoveredCluster
-	cfg         *config.Config
-	activeID    string
-	activeCache *kube.Cache
-	cancelFn    context.CancelFunc
+	mu           sync.RWMutex
+	discovered   []DiscoveredCluster
+	cfg          *config.Config
+	extraSources []config.KubeconfigSource // implicit: --kubeconfig + $KUBECONFIG
+	activeID     string
+	activeCache  *kube.Cache
+	cancelFn     context.CancelFunc
 }
 
 func NewManager(initialKubeconfig string) (*Manager, error) {
 	cfg, _ := config.Load()
-	discovered := Discover()
 
 	mgr := &Manager{
-		discovered: discovered,
-		cfg:        cfg,
+		cfg:          cfg,
+		extraSources: implicitSources(initialKubeconfig),
 	}
+	discovered := Discover(mgr.effectiveSources())
+	mgr.discovered = discovered
 
 	// Pick initial cluster
 	initialID := ""
@@ -91,10 +111,76 @@ func NewManager(initialKubeconfig string) (*Manager, error) {
 }
 
 func (m *Manager) RefreshDiscovery() {
-	fresh := Discover()
+	m.mu.RLock()
+	srcs := m.effectiveSources()
+	m.mu.RUnlock()
+	fresh := Discover(srcs)
 	m.mu.Lock()
 	m.discovered = fresh
 	m.mu.Unlock()
+}
+
+// effectiveSources combines user-configured sources with the implicit ones
+// derived from --kubeconfig and $KUBECONFIG. Callers should hold m.mu.
+func (m *Manager) effectiveSources() []config.KubeconfigSource {
+	srcs := make([]config.KubeconfigSource, 0, len(m.cfg.Sources)+len(m.extraSources))
+	srcs = append(srcs, m.cfg.Sources...)
+	srcs = append(srcs, m.extraSources...)
+	return srcs
+}
+
+// implicitSources turns the --kubeconfig flag and the $KUBECONFIG environment
+// variable into file sources, so configs living outside ~/.kube/ are discovered
+// automatically without the user importing them by hand. These are never
+// persisted to config.json.
+func implicitSources(initialKubeconfig string) []config.KubeconfigSource {
+	var srcs []config.KubeconfigSource
+	seen := make(map[string]bool)
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		p = expandHome(p)
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if seen[p] {
+			return
+		}
+		seen[p] = true
+		srcs = append(srcs, config.KubeconfigSource{Path: p, Kind: "file"})
+	}
+
+	add(initialKubeconfig)
+
+	sep := ":"
+	if runtime.GOOS == "windows" {
+		sep = ";"
+	}
+	for _, p := range strings.Split(os.Getenv("KUBECONFIG"), sep) {
+		add(p)
+	}
+	return srcs
+}
+
+func expandHome(p string) string {
+	if p == "~" {
+		return homedir.HomeDir()
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(homedir.HomeDir(), p[2:])
+	}
+	return p
+}
+
+// isUnder reports whether path sits directly or transitively inside dir.
+func isUnder(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func (m *Manager) ListClusters() []ClusterInfo {
@@ -125,9 +211,29 @@ func (m *Manager) ListClusters() []ClusterInfo {
 			IsDefault:   d.IsDefault,
 			Error:       errMsg,
 			Icon:        prefs.Icon,
+			Origin:      m.originFor(d.KubeconfigPath),
 		})
 	}
 	return infos
+}
+
+// originFor classifies where a discovered kubeconfig came from. Caller holds m.mu.
+func (m *Manager) originFor(path string) string {
+	if isUnder(path, KubeDir()) {
+		return "kube"
+	}
+	if isUnder(path, config.ManagedKubeconfigDir()) {
+		return "managed"
+	}
+	for _, s := range m.cfg.Sources {
+		if s.Kind == "dir" && isUnder(path, s.Path) {
+			return "imported"
+		}
+		if s.Path == path {
+			return "imported"
+		}
+	}
+	return "env"
 }
 
 func (m *Manager) ActiveClusterInfo() (kubeconfigPath, contextName string) {
@@ -215,6 +321,137 @@ func (m *Manager) SetHidden(id string, hidden bool) error {
 	defer m.mu.Unlock()
 	m.cfg.SetHidden(id, hidden)
 	return m.cfg.Save()
+}
+
+// AddSource registers an external kubeconfig file or directory and re-scans.
+func (m *Manager) AddSource(path, kind string) error {
+	m.mu.Lock()
+	m.cfg.AddSource(path, kind)
+	err := m.cfg.Save()
+	m.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	m.RefreshDiscovery()
+	return nil
+}
+
+// RemoveSource stops scanning a source. For pasted configs (files vuek8 owns in
+// its managed directory) the file is deleted; for imported references only the
+// config entry is dropped, leaving the original file untouched.
+func (m *Manager) RemoveSource(path string) error {
+	if isUnder(path, config.ManagedKubeconfigDir()) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	} else {
+		m.mu.Lock()
+		m.cfg.RemoveSource(path)
+		err := m.cfg.Save()
+		m.mu.Unlock()
+		if err != nil {
+			return err
+		}
+	}
+	m.RefreshDiscovery()
+	return nil
+}
+
+// ListSources returns every scanned location with metadata for the sources UI.
+func (m *Manager) ListSources() []SourceInfo {
+	m.mu.RLock()
+	persisted := append([]config.KubeconfigSource{}, m.cfg.Sources...)
+	implicit := append([]config.KubeconfigSource{}, m.extraSources...)
+	m.mu.RUnlock()
+
+	var out []SourceInfo
+
+	// Built-in ~/.kube/
+	kubeDir := KubeDir()
+	out = append(out, SourceInfo{
+		Path:     kubeDir,
+		Label:    "~/.kube/",
+		Kind:     "dir",
+		Category: "builtin",
+		Exists:   dirExists(kubeDir),
+		Count:    len(scanDir(kubeDir)),
+	})
+
+	// Managed pasted files (each individually removable).
+	managedDir := config.ManagedKubeconfigDir()
+	if entries, err := os.ReadDir(managedDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() || strings.HasSuffix(e.Name(), ".old") {
+				continue
+			}
+			p := filepath.Join(managedDir, e.Name())
+			out = append(out, SourceInfo{
+				Path:      p,
+				Label:     e.Name(),
+				Kind:      "file",
+				Category:  "managed",
+				Removable: true,
+				Exists:    true,
+				Count:     len(parseKubeconfig(p)),
+			})
+		}
+	}
+
+	// User-imported references.
+	for _, s := range persisted {
+		out = append(out, SourceInfo{
+			Path:      s.Path,
+			Label:     s.Path,
+			Kind:      s.Kind,
+			Category:  "imported",
+			Removable: true,
+			Exists:    pathExists(s.Path),
+			Count:     countIn(s),
+		})
+	}
+
+	// Implicit $KUBECONFIG / --kubeconfig entries (skip ones already covered).
+	for _, s := range implicit {
+		if isUnder(s.Path, kubeDir) || containsPath(persisted, s.Path) {
+			continue
+		}
+		out = append(out, SourceInfo{
+			Path:     s.Path,
+			Label:    s.Path,
+			Kind:     s.Kind,
+			Category: "env",
+			Exists:   pathExists(s.Path),
+			Count:    countIn(s),
+		})
+	}
+
+	return out
+}
+
+func countIn(s config.KubeconfigSource) int {
+	if s.Kind == "dir" {
+		return len(scanDir(s.Path))
+	}
+	return len(parseKubeconfig(s.Path))
+}
+
+func containsPath(srcs []config.KubeconfigSource, path string) bool {
+	for _, s := range srcs {
+		if s.Path == path {
+			return true
+		}
+	}
+	return false
+}
+
+func pathExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
+
+func dirExists(p string) bool {
+	info, err := os.Stat(p)
+	return err == nil && info.IsDir()
 }
 
 func (m *Manager) Config() *config.Config {

@@ -11,7 +11,10 @@
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <span class="sidebar-title">Clusters</span>
-        <button id="sidebar-toggle" class="sidebar-toggle-btn" title="Collapse">&#x276E;</button>
+        <div class="sidebar-header-actions">
+          <button id="add-cluster-btn" class="sidebar-add-btn" title="Add cluster">+</button>
+          <button id="sidebar-toggle" class="sidebar-toggle-btn" title="Collapse">&#x276E;</button>
+        </div>
       </div>
       <div id="cluster-list" class="cluster-list"></div>
       <div class="sidebar-footer">
@@ -190,6 +193,56 @@
             <button id="icon-cancel-btn" class="btn btn-ghost">Cancel</button>
             <button id="icon-apply-btn" class="btn btn-primary">Apply</button>
           </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="add-cluster-modal" class="modal-overlay hidden">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <span class="modal-title">Add cluster</span>
+        <button id="add-cluster-close" class="detail-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="icon-source-tabs">
+          <button class="add-src-tab active" data-src="paste">Paste kubeconfig</button>
+          <button class="add-src-tab" data-src="file">From file / folder</button>
+        </div>
+        <div id="add-src-paste" class="add-src-panel">
+          <input type="text" id="paste-name-input" class="modal-input" placeholder="Name (e.g. ovh-prod)">
+          <textarea id="paste-content-input" class="modal-textarea" spellcheck="false" placeholder="Paste kubeconfig YAML here..."></textarea>
+          <p class="add-hint">vuek8 validates the YAML, saves it in its own folder and manages it for you (you can remove it later in one click).</p>
+        </div>
+        <div id="add-src-file" class="add-src-panel hidden">
+          <div class="add-seg">
+            <button class="add-seg-btn active" data-mode="file">File</button>
+            <button class="add-seg-btn" data-mode="dir">Folder</button>
+          </div>
+          <div class="add-path-row">
+            <input type="text" id="import-path-input" class="modal-input" placeholder="/path/to/kubeconfig">
+            <button id="import-browse-btn" class="btn btn-ghost">Browse&hellip;</button>
+          </div>
+          <p class="add-hint">vuek8 reads this file live, without copying it &mdash; your credentials stay fresh when the cloud tool rotates them.</p>
+        </div>
+        <div id="add-cluster-error" class="add-error hidden"></div>
+        <div class="modal-actions">
+          <button id="add-cluster-cancel" class="btn btn-ghost">Cancel</button>
+          <button id="add-cluster-confirm" class="btn btn-primary">Add</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div id="sources-modal" class="modal-overlay hidden">
+    <div class="modal modal-md">
+      <div class="modal-header">
+        <span class="modal-title">Kubeconfig sources</span>
+        <button id="sources-close" class="detail-close">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div id="sources-list" class="sources-list"></div>
+        <div class="modal-actions">
+          <button id="sources-add-btn" class="btn btn-ghost">Add cluster&hellip;</button>
+          <button id="sources-done-btn" class="btn btn-primary">Done</button>
         </div>
       </div>
     </div>

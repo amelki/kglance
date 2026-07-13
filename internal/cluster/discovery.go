@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vuek8/internal/config"
+
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/homedir"
 )
@@ -17,9 +19,43 @@ type DiscoveredCluster struct {
 	IsDefault      bool // true if this is the file's current-context
 }
 
-func Discover() []DiscoveredCluster {
-	kubeDir := filepath.Join(homedir.HomeDir(), ".kube")
-	entries, err := os.ReadDir(kubeDir)
+// KubeDir is the built-in directory scanned for kubeconfigs (~/.kube).
+func KubeDir() string {
+	return filepath.Join(homedir.HomeDir(), ".kube")
+}
+
+// Discover returns every cluster context found across all sources: the built-in
+// ~/.kube/ directory, vuek8's managed paste directory, and any extra sources
+// the user has configured. Contexts are de-duplicated by ID (path#context), so
+// a source that overlaps ~/.kube/ never produces duplicates.
+func Discover(sources []config.KubeconfigSource) []DiscoveredCluster {
+	seen := make(map[string]bool)
+	var results []DiscoveredCluster
+
+	add := func(clusters []DiscoveredCluster) {
+		for _, c := range clusters {
+			if seen[c.ID] {
+				continue
+			}
+			seen[c.ID] = true
+			results = append(results, c)
+		}
+	}
+
+	add(scanDir(KubeDir()))
+	add(scanDir(config.ManagedKubeconfigDir()))
+	for _, s := range sources {
+		if s.Kind == "dir" {
+			add(scanDir(s.Path))
+		} else {
+			add(parseKubeconfig(s.Path))
+		}
+	}
+	return results
+}
+
+func scanDir(dir string) []DiscoveredCluster {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
 	}
@@ -34,9 +70,8 @@ func Discover() []DiscoveredCluster {
 			continue
 		}
 
-		path := filepath.Join(kubeDir, name)
-		clusters := parseKubeconfig(path)
-		results = append(results, clusters...)
+		path := filepath.Join(dir, name)
+		results = append(results, parseKubeconfig(path)...)
 	}
 	return results
 }

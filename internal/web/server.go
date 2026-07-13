@@ -53,6 +53,11 @@ func NewServer(mgr *cluster.Manager) *http.Server {
 	mux.HandleFunc("/api/clusters/hide", cluster.HandleHideCluster(mgr))
 	mux.HandleFunc("/api/clusters/icon", cluster.HandleSetIcon(mgr))
 	mux.HandleFunc("/api/clusters/fetch-icon", cluster.HandleFetchIcon())
+	mux.HandleFunc("/api/clusters/paste", cluster.HandlePasteCluster(mgr))
+	mux.HandleFunc("/api/clusters/import", cluster.HandleImportCluster(mgr))
+	mux.HandleFunc("/api/clusters/sources", cluster.HandleListSources(mgr))
+	mux.HandleFunc("/api/clusters/sources/remove", cluster.HandleRemoveSource(mgr))
+	mux.HandleFunc("/api/dialog/pick", cluster.HandlePickPath())
 	mux.HandleFunc("/api/settings", cluster.HandleGetSettings(mgr))
 	mux.HandleFunc("/api/settings/update", cluster.HandleUpdateSettings(mgr))
 

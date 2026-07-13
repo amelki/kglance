@@ -12,6 +12,13 @@ type ClusterPrefs struct {
 	Icon        string `json:"icon,omitempty"` // base64 data URL
 }
 
+// KubeconfigSource is an extra location vuek8 scans for kubeconfigs, on top of
+// the built-in ~/.kube/ directory. Path is absolute. Kind is "file" or "dir".
+type KubeconfigSource struct {
+	Path string `json:"path"`
+	Kind string `json:"kind"` // "file" | "dir"
+}
+
 type Settings struct {
 	ShowAllContexts  bool     `json:"showAllContexts,omitempty"`
 	SidebarCollapsed bool     `json:"sidebarCollapsed,omitempty"`
@@ -30,6 +37,7 @@ type Settings struct {
 
 type Config struct {
 	Clusters  map[string]ClusterPrefs `json:"clusters"`
+	Sources   []KubeconfigSource      `json:"sources,omitempty"`
 	Settings  Settings                `json:"settings"`
 	InstallID string                  `json:"installId,omitempty"`
 }
@@ -37,6 +45,13 @@ type Config struct {
 func configPath() string {
 	home, _ := os.UserHomeDir()
 	return filepath.Join(home, ".config", "vuek8", "config.json")
+}
+
+// ManagedKubeconfigDir is where pasted kubeconfigs are written. It is always
+// scanned by discovery, so files dropped here appear as clusters automatically.
+func ManagedKubeconfigDir() string {
+	home, _ := os.UserHomeDir()
+	return filepath.Join(home, ".config", "vuek8", "kubeconfigs")
 }
 
 func Load() (*Config, error) {
@@ -90,6 +105,29 @@ func (c *Config) SetIcon(id, icon string) {
 	prefs := c.Clusters[id]
 	prefs.Icon = icon
 	c.Clusters[id] = prefs
+}
+
+func (c *Config) GetSources() []KubeconfigSource {
+	return c.Sources
+}
+
+func (c *Config) AddSource(path, kind string) {
+	for _, s := range c.Sources {
+		if s.Path == path {
+			return // already present
+		}
+	}
+	c.Sources = append(c.Sources, KubeconfigSource{Path: path, Kind: kind})
+}
+
+func (c *Config) RemoveSource(path string) {
+	out := make([]KubeconfigSource, 0, len(c.Sources))
+	for _, s := range c.Sources {
+		if s.Path != path {
+			out = append(out, s)
+		}
+	}
+	c.Sources = out
 }
 
 func (c *Config) GetSettings() Settings {

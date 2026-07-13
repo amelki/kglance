@@ -2599,9 +2599,13 @@ function renderSidebar() {
     } else {
       html += `<div class="cluster-icon" style="background:${color}" title="${esc(c.displayName)}">${esc(initials)}</div>`;
     }
+    const originLabel = { managed: 'pasted', imported: 'imported', env: '$KUBECONFIG' }[c.origin] || '';
+    const fileLine = originLabel
+      ? `${esc(fileName)} <span class="cluster-origin">${originLabel}</span>`
+      : esc(fileName);
     html += `<div class="cluster-item-text">`;
     html += `<span class="cluster-name">${esc(c.displayName)}</span>`;
-    html += `<span class="cluster-file">${esc(fileName)}</span>`;
+    html += `<span class="cluster-file">${fileLine}</span>`;
     html += `<span class="cluster-server">${esc(c.server)}</span>`;
     if (c.error) {
       html += `<span class="cluster-error" title="${esc(c.error)}">unreachable</span>`;
@@ -3086,10 +3090,20 @@ function showOptionsMenu() {
       <span class="options-check">${allowActions ? '&#10003;' : ''}</span>
       Allow actions (delete, restart, scale)
     </div>
+    <div class="options-menu-sep"></div>
+    <div class="options-menu-item" data-action="sources">
+      <span class="options-check"></span>
+      Manage kubeconfig sources&hellip;
+    </div>
   `;
 
   menu.querySelectorAll('.options-menu-item').forEach(item => {
     item.addEventListener('click', async () => {
+      if (item.dataset.action === 'sources') {
+        closeOptionsMenu();
+        openSourcesModal();
+        return;
+      }
       const key = item.dataset.option;
       await saveSetting(key, !appSettings[key]);
       renderSidebar();
@@ -3118,10 +3132,165 @@ document.getElementById('sidebar-options-btn').addEventListener('click', (e) => 
   else showOptionsMenu();
 });
 
+// --- Add cluster + kubeconfig sources ---
+
+const addClusterModal = document.getElementById('add-cluster-modal');
+const sourcesModal = document.getElementById('sources-modal');
+let addImportMode = 'file'; // "file" | "dir"
+
+function showAddError(msg) {
+  const el = document.getElementById('add-cluster-error');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+}
+
+function hideAddError() {
+  document.getElementById('add-cluster-error').classList.add('hidden');
+}
+
+function setAddTab(src) {
+  document.querySelectorAll('.add-src-tab').forEach(t => t.classList.toggle('active', t.dataset.src === src));
+  document.getElementById('add-src-paste').classList.toggle('hidden', src !== 'paste');
+  document.getElementById('add-src-file').classList.toggle('hidden', src !== 'file');
+}
+
+function setAddMode(mode) {
+  addImportMode = mode;
+  document.querySelectorAll('.add-seg-btn').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+  document.getElementById('import-path-input').placeholder = mode === 'dir' ? '/path/to/kubeconfigs/' : '/path/to/kubeconfig';
+}
+
+function openAddClusterModal() {
+  hideAddError();
+  document.getElementById('paste-name-input').value = '';
+  document.getElementById('paste-content-input').value = '';
+  document.getElementById('import-path-input').value = '';
+  setAddTab('paste');
+  setAddMode('file');
+  addClusterModal.classList.remove('hidden');
+  setTimeout(() => document.getElementById('paste-content-input').focus(), 50);
+}
+
+function closeAddClusterModal() {
+  addClusterModal.classList.add('hidden');
+}
+
+async function browseForPath() {
+  hideAddError();
+  try {
+    const res = await fetch(apiURL('/api/dialog/pick'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: addImportMode }),
+    });
+    const data = await res.json();
+    if (data.path) {
+      document.getElementById('import-path-input').value = data.path;
+    } else if (data.error) {
+      showAddError(data.error + ' — type the path manually.');
+    }
+  } catch (e) {
+    showAddError('Could not open the file picker — type the path manually.');
+  }
+}
+
+async function submitAddCluster() {
+  hideAddError();
+  const tab = document.querySelector('.add-src-tab.active')?.dataset.src || 'paste';
+  let res;
+  if (tab === 'paste') {
+    const name = document.getElementById('paste-name-input').value.trim();
+    const content = document.getElementById('paste-content-input').value;
+    if (!content.trim()) { showAddError('Paste a kubeconfig first.'); return; }
+    res = await fetch(apiURL('/api/clusters/paste'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, content }),
+    });
+  } else {
+    const path = document.getElementById('import-path-input').value.trim();
+    if (!path) { showAddError('Choose a file or folder.'); return; }
+    res = await fetch(apiURL('/api/clusters/import'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, kind: addImportMode }),
+    });
+  }
+  if (!res.ok) { showAddError((await res.text()).trim() || 'Could not add cluster.'); return; }
+  closeAddClusterModal();
+  await loadClusters();
+}
+
+async function openSourcesModal() {
+  sourcesModal.classList.remove('hidden');
+  await renderSources();
+}
+
+async function renderSources() {
+  const list = document.getElementById('sources-list');
+  list.innerHTML = '<div class="sources-loading">Loading…</div>';
+  let sources = [];
+  try { sources = await fetchJSON('/api/clusters/sources'); } catch (e) { sources = []; }
+  if (!sources.length) { list.innerHTML = '<div class="sources-empty">No kubeconfig sources found.</div>'; return; }
+
+  const catLabels = { builtin: 'built-in', managed: 'pasted', imported: 'imported', env: '$KUBECONFIG' };
+  let html = '';
+  for (const s of sources) {
+    const cat = catLabels[s.category] || s.category;
+    const count = s.count === 1 ? '1 cluster' : `${s.count} clusters`;
+    const missing = s.exists ? '' : ' <span class="source-missing">missing</span>';
+    html += `<div class="source-row">`;
+    html += `<div class="source-info">`;
+    html += `<div class="source-path">${esc(s.label)} <span class="source-badge source-badge-${esc(s.category)}">${cat}</span>${missing}</div>`;
+    html += `<div class="source-meta">${esc(s.kind)} · ${count}</div>`;
+    html += `</div>`;
+    if (s.removable) {
+      html += `<button class="source-remove" data-path="${esc(s.path)}" title="Remove">&times;</button>`;
+    }
+    html += `</div>`;
+  }
+  list.innerHTML = html;
+
+  list.querySelectorAll('.source-remove').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      await fetch(apiURL('/api/clusters/sources/remove'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: btn.dataset.path }),
+      });
+      await renderSources();
+      await loadClusters();
+    });
+  });
+}
+
+document.getElementById('add-cluster-btn').addEventListener('click', openAddClusterModal);
+document.getElementById('add-cluster-close').addEventListener('click', closeAddClusterModal);
+document.getElementById('add-cluster-cancel').addEventListener('click', closeAddClusterModal);
+document.getElementById('add-cluster-confirm').addEventListener('click', submitAddCluster);
+addClusterModal.addEventListener('click', (e) => { if (e.target === addClusterModal) closeAddClusterModal(); });
+addClusterModal.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAddClusterModal(); });
+document.querySelectorAll('.add-src-tab').forEach(tab => tab.addEventListener('click', () => setAddTab(tab.dataset.src)));
+document.querySelectorAll('.add-seg-btn').forEach(b => b.addEventListener('click', () => setAddMode(b.dataset.mode)));
+document.getElementById('import-browse-btn').addEventListener('click', browseForPath);
+
+document.getElementById('sources-close').addEventListener('click', () => sourcesModal.classList.add('hidden'));
+document.getElementById('sources-done-btn').addEventListener('click', () => sourcesModal.classList.add('hidden'));
+document.getElementById('sources-add-btn').addEventListener('click', () => { sourcesModal.classList.add('hidden'); openAddClusterModal(); });
+sourcesModal.addEventListener('click', (e) => { if (e.target === sourcesModal) sourcesModal.classList.add('hidden'); });
+
 // Update check
 // --- Changelog ---
 
 const changelog = [
+  { version: '0.6.0', items: [
+    'Add clusters without touching ~/.kube — paste a kubeconfig or point vuek8 at a file or folder',
+    'Paste a kubeconfig straight into the app; vuek8 validates it and manages it for you',
+    'Import external kubeconfigs by reference, so rotating cloud credentials stay fresh',
+    'Native file picker for choosing a kubeconfig file or folder',
+    'Clusters referenced by $KUBECONFIG now appear automatically',
+    'Manage every kubeconfig source from Options, with pasted/imported badges in the sidebar',
+  ]},
   { version: '0.5.5', items: [
     'New Sort picker: sort pods within cards by Age, Name or Severity',
     'Severity sort adapts to active Color mode — hottest pods or most broken first',
