@@ -46,6 +46,8 @@ type PodInfo struct {
 	Containers   []ContainerInfo `json:"containers"`
 	WorkloadName string          `json:"workloadName"`
 	WorkloadKind string          `json:"workloadKind"`
+	PodHash      string          `json:"-"`                  // pod-template-hash / controller-revision-hash, used to group by revision
+	Outdated     bool            `json:"outdated,omitempty"` // belongs to a previous revision during an active rollout
 }
 
 // --- Cache-based handlers (instant responses) ---
@@ -220,6 +222,13 @@ func (c *Client) convertPods(allPodItems []corev1.Pod) []PodInfo {
 
 		wName, wKind := workloadInfo(pod)
 
+		// Revision discriminator: pod-template-hash for Deployments/ReplicaSets,
+		// controller-revision-hash for StatefulSets/DaemonSets.
+		podHash := pod.Labels["pod-template-hash"]
+		if podHash == "" {
+			podHash = pod.Labels["controller-revision-hash"]
+		}
+
 		// Sum CPU/memory requests and limits across all containers
 		var cpuReq, cpuLim, memReq, memLim int64
 		for _, c := range pod.Spec.Containers {
@@ -253,6 +262,7 @@ func (c *Client) convertPods(allPodItems []corev1.Pod) []PodInfo {
 			Containers:      containers,
 			WorkloadName:    wName,
 			WorkloadKind:    wKind,
+			PodHash:         podHash,
 		})
 	}
 

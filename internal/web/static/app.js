@@ -1438,6 +1438,12 @@ function snapshotPodState() {
   }
 }
 
+// Pods from a previous revision during an active rollout are faded so they
+// stand out from the freshly rolled-out pods.
+function dotOutdated(p) {
+  return p.outdated ? ' topo-dot-outdated' : '';
+}
+
 function getColorMode() {
   return document.getElementById('color-mode').value;
 }
@@ -1667,7 +1673,7 @@ function renderTopologyByNodes(filtered, filter) {
       html += `<div class="topo-machine-resources">${esc(n.cpuCapacity)} CPU &middot; ${esc(n.memoryCapacity)}</div>`;
       html += `<div class="topo-pods">`;
       for (const p of pods) {
-        html += `<div class="${dotClass(p.status, p.ready)}${dotAnim(p)}" style="${dotStyle(p)}" data-pod-b64="${btoa(JSON.stringify(p))}"></div>`;
+        html += `<div class="${dotClass(p.status, p.ready)}${dotAnim(p)}${dotOutdated(p)}" style="${dotStyle(p)}" data-pod-b64="${btoa(JSON.stringify(p))}"></div>`;
       }
       html += `</div>`;
       html += `</div>`;
@@ -1754,7 +1760,7 @@ function renderTopologyByPods(filtered, filter, mode) {
     }
     h += `<div class="topo-pods">`;
     for (const p of pods) {
-      h += `<div class="${dotClass(p.status, p.ready)}${dotAnim(p)}" style="${dotStyle(p)}" data-pod-b64="${btoa(JSON.stringify(p))}"></div>`;
+      h += `<div class="${dotClass(p.status, p.ready)}${dotAnim(p)}${dotOutdated(p)}" style="${dotStyle(p)}" data-pod-b64="${btoa(JSON.stringify(p))}"></div>`;
     }
     h += `</div>`;
     if (isRolling && ws.replicas > 0) {
@@ -2007,7 +2013,7 @@ function updateWorkloadCardsInPlace(filtered, mode) {
     if (dotsEl) {
       let dotsHtml = '';
       for (const p of pods) {
-        dotsHtml += `<div class="${dotClass(p.status, p.ready)}${dotAnim(p)}" style="${dotStyle(p)}" data-pod-b64="${btoa(JSON.stringify(p))}"></div>`;
+        dotsHtml += `<div class="${dotClass(p.status, p.ready)}${dotAnim(p)}${dotOutdated(p)}" style="${dotStyle(p)}" data-pod-b64="${btoa(JSON.stringify(p))}"></div>`;
       }
       dotsEl.innerHTML = dotsHtml;
       // Re-attach listeners for new dots
@@ -2042,7 +2048,8 @@ function showDotTooltip(p, e) {
     (p.restarts > 0 ? `<div class="tooltip-row"><span class="tooltip-label">Restarts</span> <span class="tooltip-value">${p.restarts}</span></div>` : '') +
     `<div class="tooltip-row"><span class="tooltip-label">Age</span> <span class="tooltip-value">${esc(p.age)}</span></div>` +
     (tag ? `<div class="tooltip-row"><span class="tooltip-label">Image</span> <span class="tooltip-value">${esc(tag)}</span></div>` : '') +
-    (p.workloadName ? `<div class="tooltip-row"><span class="tooltip-label">${esc(p.workloadKind)}</span> <span class="tooltip-value">${esc(p.workloadName)}</span></div>` : '');
+    (p.workloadName ? `<div class="tooltip-row"><span class="tooltip-label">${esc(p.workloadKind)}</span> <span class="tooltip-value">${esc(p.workloadName)}</span></div>` : '') +
+    (p.outdated ? `<div class="tooltip-row"><span class="tooltip-label">Revision</span> <span class="tooltip-value" style="color:#d29922">previous build</span></div>` : '');
   const metricKey = p.namespace + '/' + p.name;
   const metric = allMetrics[metricKey];
   if (metric) {
@@ -3283,6 +3290,10 @@ sourcesModal.addEventListener('click', (e) => { if (e.target === sourcesModal) s
 // --- Changelog ---
 
 const changelog = [
+  { version: '0.6.1', items: [
+    'During a rollout, pods from the previous build are dimmed so they stand out from the freshly rolled-out pods',
+    'Hover a faded pod to confirm it belongs to the previous build',
+  ]},
   { version: '0.6.0', items: [
     'Add clusters without touching ~/.kube — paste a kubeconfig or point vuek8 at a file or folder',
     'Paste a kubeconfig straight into the app; vuek8 validates it and manages it for you',

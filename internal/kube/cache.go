@@ -474,6 +474,8 @@ func (c *Cache) rebuildFromInformers(
 		return naturalLess(workloads[i].Name, workloads[j].Name)
 	})
 
+	markOutdatedPods(pods, workloads)
+
 	c.mu.Lock()
 	c.pods = pods
 	c.nodes = nodes
@@ -562,6 +564,53 @@ func (c *Cache) buildWorkloadStatuses(
 	}
 
 	return statuses
+}
+
+// markOutdatedPods flags pods that belong to a previous revision of a workload
+// that is currently rolling out, so the UI can fade them and distinguish them
+// from freshly rolled pods. For each rolling workload, the revision hash of its
+// most recently created pod is treated as the new one; pods on any other hash
+// are marked outdated.
+func markOutdatedPods(pods []PodInfo, workloads []WorkloadStatus) {
+	rolling := make(map[string]bool)
+	for _, w := range workloads {
+		if w.RolloutStatus == "progressing" {
+			rolling[w.Namespace+"\x00"+w.Kind+"\x00"+w.Name] = true
+		}
+	}
+	if len(rolling) == 0 {
+		return
+	}
+
+	type newest struct {
+		hash string
+		at   int64
+	}
+	current := make(map[string]newest)
+	for i := range pods {
+		p := &pods[i]
+		if p.PodHash == "" {
+			continue
+		}
+		key := p.Namespace + "\x00" + p.WorkloadKind + "\x00" + p.WorkloadName
+		if !rolling[key] {
+			continue
+		}
+		if n, ok := current[key]; !ok || p.CreatedAt > n.at {
+			current[key] = newest{hash: p.PodHash, at: p.CreatedAt}
+		}
+	}
+
+	for i := range pods {
+		p := &pods[i]
+		if p.PodHash == "" {
+			continue
+		}
+		key := p.Namespace + "\x00" + p.WorkloadKind + "\x00" + p.WorkloadName
+		if n, ok := current[key]; ok && p.PodHash != n.hash {
+			p.Outdated = true
+		}
+	}
 }
 
 func (c *Cache) refreshMetrics(ctx context.Context) {

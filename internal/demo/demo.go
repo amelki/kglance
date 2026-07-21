@@ -573,6 +573,9 @@ func (s *demoState) simulateRollout() {
 		s.mu.Lock()
 		s.rolloutRunning = false
 		s.rollingWorkload = ""
+		for k := range s.pods {
+			s.pods[k].Outdated = false
+		}
 		s.workloads = s.buildWorkloadStatuses()
 		s.mu.Unlock()
 	}()
@@ -619,11 +622,17 @@ func (s *demoState) simulateRollout() {
 		total := counts[wlName]
 		fmt.Printf("demo: rolling out %s (%d pods)\n", wlName, total)
 
-		// Mark rollout in progress
+		// Mark rollout in progress; the pods that exist now are the previous
+		// build, so flag them outdated until they're rolled out.
 		s.mu.Lock()
 		s.rollingWorkload = wlName
 		s.rolloutTotal = int32(total)
 		s.rolloutProgress = 0
+		for k := range s.pods {
+			if s.pods[k].WorkloadName == wlName && s.pods[k].Status == "Running" {
+				s.pods[k].Outdated = true
+			}
+		}
 		s.workloads = s.buildWorkloadStatuses()
 		s.mu.Unlock()
 

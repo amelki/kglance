@@ -2260,6 +2260,13 @@ main {
 .topo-dot-terminating { background: #d29922; }
 .topo-dot-unknown { background: #8b949e; }
 
+/* Pods from the previous revision during a rollout: slightly faded so they read
+   as the old build next to the freshly rolled-out pods. */
+.topo-dot-outdated {
+  opacity: 0.5 !important;
+  transition: opacity 0.3s ease;
+}
+
 /* Pod animations */
 
 .topo-dot-new {
